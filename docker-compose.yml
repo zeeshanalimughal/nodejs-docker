@@ -1,0 +1,188 @@
+# ════════════════════════════════════════════════════════
+# docker-compose.yml — Production Stack
+#
+# Services:
+#   db      → PostgreSQL 15 (database)
+#   app     → Node.js API (backend)
+#   nginx   → Nginx (reverse proxy, public entry point)
+#
+# Run with:
+#   docker compose up -d
+#   docker compose down
+#   docker compose logs -f
+# ════════════════════════════════════════════════════════
+
+version: '3.8'
+
+services:
+
+  # ──────────────────────────────────────────────────────
+  # SERVICE 1: PostgreSQL Database
+  # ──────────────────────────────────────────────────────
+  db:
+    image: postgres:15-alpine
+
+    # Container name (easier to identify in docker ps)
+    container_name: todo_db
+
+    # Load credentials from .env file (never hardcode secrets!)
+    environment:
+      POSTGRES_USER:     ${DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_DB:       ${DB_NAME}
+
+      # PostgreSQL performance tuning
+      POSTGRES_INITDB_ARGS: "--encoding=UTF-8 --lc-collate=C --lc-ctype=C"
+
+    volumes:
+      # Named volume: persists data across container restarts/deletions
+      # Docker manages where this lives on your host machine
+      - postgres_data:/var/lib/postgresql/data
+
+      # Bind mount: runs all .sql files in this folder on first start
+      # Perfect for creating tables and seeding initial data
+      - ./postgres-init:/docker-entrypoint-initdb.d:ro
+
+    # Don't expose DB port to the internet!
+    # Only accessible from within the Docker network
+    # (Uncomment line below ONLY for local development debugging)
+    # ports:
+    #   - "5432:5432"
+
+    networks:
+      - backend_network
+
+    # Restart automatically if the container crashes
+    restart: unless-stopped
+
+    # Health check: Postgres is "healthy" when it can accept connections
+    # The app service uses this to wait before starting
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER} -d ${DB_NAME}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  # ──────────────────────────────────────────────────────
+  # SERVICE 2: Node.js API
+  # ──────────────────────────────────────────────────────
+  app:
+    # Build from our Dockerfile in the current directory
+    build:
+      context: .
+      dockerfile: Dockerfile
+      # Build target: use the "production" stage of our multi-stage Dockerfile
+      target: production
+
+    container_name: todo_app
+
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+
+      # Constructs the DB connection string using .env variables
+      # Format: postgres://USER:PASSWORD@HOST:PORT/DATABASE
+      # "db" is the hostname — Docker resolves it to the db container's IP
+      DATABASE_URL: postgres://${DB_USER}:${DB_PASSWORD}@db:5432/${DB_NAME}
+
+    # Don't expose app port publicly!
+    # Only Nginx (on the same network) talks to the app
+    # (Uncomment for local debugging without Nginx)
+    # ports:
+    #   - "3000:3000"
+
+    networks:
+      - backend_network   # Can reach the db
+      - frontend_network  # Can be reached by nginx
+
+    # Wait for db to be healthy before starting Node.js
+    # This prevents "connection refused" errors on startup
+    depends_on:
+      db:
+        condition: service_healthy
+
+    restart: unless-stopped
+
+    # Resource limits: prevent one container from starving the whole system
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'      # Max 50% of one CPU core
+          memory: 256M     # Max 256 MB of RAM
+        reservations:
+          cpus: '0.1'
+          memory: 128M
+
+    # Health check from inside the container
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  # ──────────────────────────────────────────────────────
+  # SERVICE 3: Nginx Reverse Proxy
+  # This is the ONLY service that talks to the outside world
+  # ──────────────────────────────────────────────────────
+  nginx:
+    image: nginx:1.25-alpine
+    container_name: todo_nginx
+
+    # This IS exposed publicly — it's the front door
+    ports:
+      - "80:80"
+      # For HTTPS in production:
+      # - "443:443"
+
+    volumes:
+      # Bind mount our custom config (read-only for security)
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+
+      # For HTTPS, you'd mount SSL certs here:
+      # - ./ssl/cert.pem:/etc/nginx/ssl/cert.pem:ro
+      # - ./ssl/key.pem:/etc/nginx/ssl/key.pem:ro
+
+    networks:
+      - frontend_network  # Can reach the app
+
+    # Wait for app to be healthy before starting Nginx
+    depends_on:
+      app:
+        condition: service_healthy
+
+    restart: unless-stopped
+
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost/nginx-health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+# ──────────────────────────────────────────────────────
+# NETWORKS
+# Two separate networks for security isolation:
+#
+#  internet → nginx (frontend_network) → app (backend_network) → db
+#
+# The db is NEVER reachable from nginx directly.
+# The app is NEVER reachable from the internet directly.
+# ──────────────────────────────────────────────────────
+networks:
+  # Nginx ↔ Node.js communicate here
+  frontend_network:
+    driver: bridge
+
+  # Node.js ↔ PostgreSQL communicate here
+  backend_network:
+    driver: bridge
+
+# ──────────────────────────────────────────────────────
+# VOLUMES
+# Named volumes are managed by Docker.
+# Data survives container restarts and deletions.
+# ──────────────────────────────────────────────────────
+volumes:
+  postgres_data:
+    driver: local

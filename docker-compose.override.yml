@@ -1,0 +1,40 @@
+# ════════════════════════════════════════════════════════
+# docker-compose.override.yml — Development Overrides
+#
+# Docker Compose automatically MERGES this file with
+# docker-compose.yml when you run `docker compose up`.
+#
+# This lets you have different settings for dev vs prod
+# without duplicating the whole compose file.
+#
+# For production, explicitly specify the file:
+#   docker compose -f docker-compose.yml up -d
+# ════════════════════════════════════════════════════════
+
+version: '3.8'
+
+services:
+
+  app:
+    # In dev, rebuild from source on every change
+    build:
+      target: builder   # Use the builder stage (has devDependencies like nodemon)
+
+    environment:
+      NODE_ENV: development
+
+    # Override CMD to use nodemon for hot reloading
+    command: ["node_modules/.bin/nodemon", "src/index.js"]
+
+    volumes:
+      # Bind mount source code so changes are instant (no rebuild needed)
+      - ./src:/app/src:ro
+
+    # Expose app directly for debugging (without going through Nginx)
+    ports:
+      - "3000:3000"
+
+  db:
+    # Expose Postgres port locally for DB tools like TablePlus, DBeaver
+    ports:
+      - "5432:5432"

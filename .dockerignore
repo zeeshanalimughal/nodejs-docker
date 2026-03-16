@@ -1,0 +1,53 @@
+# ════════════════════════════════════════════════════════
+# .dockerignore
+#
+# Like .gitignore but for Docker.
+# Files listed here are EXCLUDED from the build context
+# when Docker runs `COPY . .`
+#
+# WHY THIS MATTERS:
+# Without this, `COPY . .` would copy node_modules (500MB+),
+# .git history, .env secrets, and logs into your image.
+# This keeps images small and secure.
+# ════════════════════════════════════════════════════════
+
+# Dependencies — reinstalled fresh inside the container
+node_modules/
+npm-debug.log*
+
+# Environment secrets — NEVER copy into image
+.env
+.env.*
+!.env.example
+
+# Git history — not needed in production
+.git/
+.gitignore
+
+# Docker files themselves — no need inside the container
+Dockerfile*
+docker-compose*.yml
+
+# Dev/test files
+*.test.js
+*.spec.js
+coverage/
+.nyc_output/
+
+# Editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Logs
+logs/
+*.log
+
+# Docs (save space)
+README.md
+docs/
